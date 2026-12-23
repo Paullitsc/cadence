@@ -104,8 +104,7 @@ def _fetch_listings(ctx: StageContext, client, url: str, max_retries: int) -> _F
 
 def _fetch_readme(ctx: StageContext, client, url: str, max_retries: int) -> _FetchOutcome:
     slug = repo_slug(url)
-    # Label includes the filename: one repo can hold several lists (e.g.
-    # README.md + README-2027.md).
+    # Label includes the filename: one repo can hold several lists.
     label = f"readme:{slug}:{Path(url).stem}"
     try:
         got = fetch_readme_internships(client, url, source=slug, max_retries=max_retries)
@@ -121,21 +120,25 @@ def _fetch_readme(ctx: StageContext, client, url: str, max_retries: int) -> _Fet
         return label, [], True
 
 
-def _fetch_jsearch_source(ctx: StageContext, client, s) -> _FetchOutcome:
+def _fetch_jsearch_source(ctx: StageContext, client, s, query: str) -> _FetchOutcome:
+    label = f"jsearch:{query}"
     try:
         got = fetch_jsearch(
             client,
             host=s.jsearch_host,
             key=s.rapidapi_key,
-            query=s.jsearch_query,
+            query=query,
             num_pages=s.jsearch_pages,
             max_retries=s.http_max_retries,
         )
-        log.info("sourced jsearch", extra={"run_id": ctx.run_id, "count": len(got)})
-        return "jsearch", got, False
+        log.info("sourced jsearch", extra={"run_id": ctx.run_id, "feed": label, "count": len(got)})
+        return label, got, False
     except Exception as exc:
-        log.warning("jsearch fetch failed; skipping", extra={"run_id": ctx.run_id, "error": repr(exc)})
-        return "jsearch", [], True
+        log.warning(
+            "jsearch fetch failed; skipping",
+            extra={"run_id": ctx.run_id, "feed": label, "error": repr(exc)},
+        )
+        return label, [], True
 
 
 def _fetch_landedhq_source(ctx: StageContext, client, s) -> _FetchOutcome:
@@ -196,7 +199,8 @@ def _collect(ctx: StageContext) -> tuple[list[Job], dict[str, int], list[str]]:
                     extra={"run_id": ctx.run_id},
                 )
             else:
-                tasks.append(lambda: _fetch_jsearch_source(ctx, client, s))
+                for query in s.jsearch_query_list:
+                    tasks.append(lambda query=query: _fetch_jsearch_source(ctx, client, s, query))
 
         # --- LandedHQ (optional, gated — local-only by convention; see config.py) ---
         if s.enable_landedhq:

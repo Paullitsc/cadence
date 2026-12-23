@@ -2,8 +2,7 @@
 
 Some curated internship repos publish no JSON feed — just a markdown table in the
 README. Format confirmed against the live repo on 2026-07-07
-(``negarprh/Canadian-Tech-Internships-2026``, both ``README.md`` and
-``README-2027.md``): header ``| Company | Role | Location | Apply | Date Posted |``,
+(``negarprh/Canadian-Tech-Internships-2026``): header ``| Company | Role | Location | Apply | Date Posted |``,
 an ``↳`` company cell meaning "same company as the row above", and the apply link
 wrapped in a badge — ``[![Apply](badge.svg)](https://real-url)``.
 

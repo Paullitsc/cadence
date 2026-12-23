@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from ..logging_config import get_logger
 from ..outreach.copy import _BOILERPLATE_VOCAB, LINKEDIN_NOTE_LIMIT, is_grounded
-from ..resume.llm import CompleteFn, resume_system_blocks
+from ..resume.llm import CompleteFn, education_lines, resume_system_blocks
 from ..resume.matching import content_tokens
 from ..resume.models import BulletRef, MasterResume
 from .models import Person
@@ -338,6 +338,8 @@ def networking_vocab(person: Person, resume: MasterResume, top_bullets: list[Bul
         vocab |= content_tokens(ref.parent)
     vocab |= content_tokens(resume.name or "")
     vocab |= content_tokens(resume.summary or "")
+    for line in education_lines(resume):
+        vocab |= content_tokens(line)
     for skill in resume.skills.all():
         vocab |= content_tokens(skill)
     for exp in resume.experiences:

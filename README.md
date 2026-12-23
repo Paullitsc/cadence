@@ -82,9 +82,10 @@ default, `data/pipeline.db`). If Supabase creds are missing it falls back to SQL
 3. **Tailor a one-page résumé** — Claude Haiku (`ANTHROPIC_MODEL`, low temperature,
   master-résumé context sent with prompt caching) selects/reorders/rephrases the
    top-K **real** bullets. A hard Python guardrail then rejects any rephrase that
-   introduces a token not present in the tailoring input, falling back to the
-   verbatim bullet — so no fabricated metric, employer, or skill can reach the
-   résumé. With no API key, this degrades to deterministic select-only.
+   introduces a token not present in the tailoring input, or a number its own bullet
+   doesn't contain, falling back to the verbatim bullet — so no fabricated metric or
+   employer can reach the résumé. Technologies named in the JD are allowed through:
+   check those when you review the bullets. With no API key, this degrades to deterministic select-only.
 4. **Render a PDF** — the tailored bullets are typeset with the user's own
   `Resume.tex` LaTeX template (`resume/latex.py`) and compiled with whatever
    engine is on PATH (tectonic recommended; xelatex/pdflatex also work) into a
@@ -98,13 +99,18 @@ default, `data/pipeline.db`). If Supabase creds are missing it falls back to SQL
    or alters a link (verbatim fallback).
 
 A cost guard caps LLM/render volume: every new job is scored locally, but only the
-top `MAX_APPLICATIONS_PER_RUN` (default 15) by fit get tailoring + a PDF per run.
+top `MAX_APPLICATIONS_PER_RUN` (default 40) by fit get tailoring + a PDF per run.
+`EMBEDDED_APPLICATION_SHARE` (default 0.35) of those slots is held for embedded,
+firmware, FPGA and hardware roles, so the more numerous SWE postings can't crowd them
+out; slots no embedded role claims go back to the best-fit rest. Those roles also get
+the résumé's `summary_embedded` line instead of `summary`.
 Everything is written to the `applications` table as `pending_review` — **nothing
 is ever auto-submitted**. High-fit or target-company roles are flagged `human_review`.
 
 **Human CV review (**`make review`**)** — `python -m internship_pipeline.review` opens a
 local web app over the pending applications: the AI's recommended experience/project
-bullets come prechecked (header, education, skills are automatic), you toggle any
+bullets come prechecked, plus any project marked `featured: true` in
+`master_resume.yaml` (header, education, skills are automatic), you toggle any
 bullet, preview the compiled PDF with a live page count, and hit *Submit* — that
 finalizes the CV, uploads it to Drive (when configured), marks the application
 `reviewed`, and pushes its row to the tracker sheet. **Unreviewed applications never

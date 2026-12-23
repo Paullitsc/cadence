@@ -54,27 +54,34 @@ def _process_removals(
     Storage first: if the deletion then fails, the next sync finds the row (its
     Status still reads "rejected"/"withdrawn") and retries; the reverse order
     could delete a row whose discard was never recorded, and the daily reconcile
-    would re-append it. Returns the discarded dedupe keys.
+    would re-append it. A row whose storage write fails is therefore left in place.
+    Returns the dedupe keys actually discarded.
     """
     row_numbers, removals = plan_status_removals(existing)
     if not row_numbers:
         return set()
-    for key, status in removals:
+    recorded_rows: list[int] = []
+    recorded_keys: set[str] = set()
+    for row_number, (key, status) in zip(row_numbers, removals):
         try:
             app = storage.get_application(key)
             if app is not None and app.status != status:
                 app.status = status
                 storage.save_application(app)
-        except Exception as exc:  # the row still gets deleted; next sync re-records
+        except Exception as exc:  # keep the row: it is the only record of the discard
             log.warning(
-                "could not record removal in storage",
+                "could not record removal in storage; row kept for the next sync",
                 extra={"key": key, "status": status, "error": repr(exc)},
             )
-    delete_rows(services.sheets, spreadsheet_id, applications_sheet_id, row_numbers)
-    log.info(
-        "removed human-discarded rows from the sheet", extra={"rows": len(row_numbers)}
-    )
-    return {key for key, _ in removals}
+            continue
+        recorded_rows.append(row_number)
+        recorded_keys.add(key)
+    if recorded_rows:
+        delete_rows(services.sheets, spreadsheet_id, applications_sheet_id, recorded_rows)
+        log.info(
+            "removed human-discarded rows from the sheet", extra={"rows": len(recorded_rows)}
+        )
+    return recorded_keys
 
 
 def sync_applications_to_sheet(

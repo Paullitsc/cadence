@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 from ..logging_config import get_logger
 from ..models import Job
-from ..resume.llm import CompleteFn, resume_system_blocks
+from ..resume.llm import CompleteFn, education_lines, resume_system_blocks
 from ..resume.matching import content_tokens, stem
 from ..resume.models import BulletRef, MasterResume
 from .contacts import Contact
@@ -165,6 +165,8 @@ def allowed_vocab(
         vocab |= content_tokens(ref.parent)
     vocab |= content_tokens(resume.name or "")
     vocab |= content_tokens(resume.summary or "")
+    for line in education_lines(resume):
+        vocab |= content_tokens(line)
     for skill in resume.skills.all():
         vocab |= content_tokens(skill)
     for exp in resume.experiences:

@@ -1,4 +1,4 @@
-"""Thin Anthropic wrapper for the two Phase-2 reasoning calls (tailoring, answers).
+"""Thin Anthropic wrapper for the reasoning calls (tailoring, outreach, networking).
 
 Uses the official ``anthropic`` SDK (lazy-imported so the base install and the test
 suite never need it). The model is an env-config constant (blueprint: Claude Haiku
@@ -33,42 +33,38 @@ CompleteFn = Callable[[list[dict], str], dict]
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
 
 
-def resume_context_lines(resume: MasterResume, *, include_bullets: bool = False) -> list[str]:
-    """CANDIDATE/SUMMARY/SKILLS context lines, optionally extended with every
-    experience/project's bullets.
+def resume_context_lines(resume: MasterResume) -> list[str]:
+    """CANDIDATE/SUMMARY/EDUCATION/SKILLS context lines.
 
-    Answer drafting (``resume/answers.py``) needs the full profile to answer
-    free-form questions, so it passes ``include_bullets=True``; tailoring and
-    outreach copy pass the candidate's bullets separately in the user turn
-    instead, so they use the compact form.
+    Compact on purpose: tailoring and outreach copy pass the candidate's bullets
+    separately in the user turn.
     """
     lines = [f"CANDIDATE: {resume.name}"]
     if resume.summary:
         lines.append(f"SUMMARY: {resume.summary}")
+    lines.extend(f"EDUCATION: {line}" for line in education_lines(resume))
     if resume.skills.all():
         lines.append("SKILLS: " + ", ".join(resume.skills.all()))
-    if include_bullets:
-        for exp in resume.experiences:
-            lines.append(f"EXPERIENCE: {exp.role} at {exp.company}")
-            # Prose channel: strip résumé Markdown bold so answers never echo `**`.
-            lines.extend(f"  - {b.text.replace('**', '')}" for b in exp.bullets)
-        for proj in resume.projects:
-            lines.append(f"PROJECT: {proj.name}")
-            lines.extend(f"  - {b.text.replace('**', '')}" for b in proj.bullets)
     return lines
 
 
-def resume_system_blocks(
-    instructions: str, resume: MasterResume, *, label: str, include_bullets: bool = False
-) -> list[dict]:
-    """Stable instructions + cached candidate context — shared by every Phase-2/3
-    reasoning call (tailoring, outreach copy, answer drafting).
+def education_lines(resume: MasterResume) -> list[str]:
+    """``B.Eng. Computer Engineering, McGill University`` per degree."""
+    return [
+        ", ".join(p for p in (" ".join(filter(None, (e.degree, e.area))), e.institution) if p)
+        for e in resume.education
+    ]
+
+
+def resume_system_blocks(instructions: str, resume: MasterResume, *, label: str) -> list[dict]:
+    """Stable instructions + cached candidate context — shared by every reasoning
+    call (tailoring, outreach copy, networking copy).
 
     The résumé context is the same for every job in a run, so it carries
     ``cache_control`` to hit the prompt cache. (Caching silently no-ops below the
     model's minimum cacheable prefix; the benefit scales with résumé size.)
     """
-    context = "\n".join(resume_context_lines(resume, include_bullets=include_bullets))
+    context = "\n".join(resume_context_lines(resume))
     return [
         {"type": "text", "text": instructions},
         {

@@ -32,8 +32,10 @@ jobs:
       TOP_K_BULLETS: ${{ vars.TOP_K_BULLETS || '24' }}
       MAX_TAILORED_BULLETS: ${{ vars.MAX_TAILORED_BULLETS || '16' }}
       MAX_APPLICATIONS_PER_RUN: ${{ vars.MAX_APPLICATIONS_PER_RUN || '40' }}
+      EMBEDDED_APPLICATION_SHARE: ${{ vars.EMBEDDED_APPLICATION_SHARE || '0.35' }}
       TARGET_COMPANIES: ${{ vars.TARGET_COMPANIES || '' }}
       APPLICATION_EXPIRY_DAYS: ${{ vars.APPLICATION_EXPIRY_DAYS || '21' }}
+      POSTING_MAX_AGE_DAYS: ${{ vars.POSTING_MAX_AGE_DAYS || '30' }}
       # --- Phase 3: cold outreach (drafting only — sending is always manual) ---
       ENABLE_HUNTER: ${{ vars.ENABLE_HUNTER || 'false' }}
       ENABLE_APOLLO: ${{ vars.ENABLE_APOLLO || 'false' }}
@@ -58,6 +60,8 @@ jobs:
       # addresses). Off by default → email_due stays a placeholder. Needs the compose
       # scope on the Gmail token + a real OUTREACH_PHYSICAL_ADDRESS (see below).
       NETWORKING_EMAIL_ESCALATION_ENABLED: ${{ vars.NETWORKING_EMAIL_ESCALATION_ENABLED || 'false' }}
+      NETWORKING_EMAIL_LOOKUP_ENABLED: ${{ vars.NETWORKING_EMAIL_LOOKUP_ENABLED || 'false' }}
+      NETWORKING_MAX_LOOKUPS_PER_RUN: ${{ vars.NETWORKING_MAX_LOOKUPS_PER_RUN || '3' }}
       # Service-account key. Written from a secret below (like the Gmail token); the
       # tracker sync / Drive upload no-op safely if it's unset.
       GOOGLE_SERVICE_ACCOUNT_JSON: google_service_account.json
@@ -133,10 +137,6 @@ jobs:
           SA_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
         run: printf '%s' "$SA_JSON" > google_service_account.json
 
-      # Materialize the master résumé from a secret. It is PII and git-ignored, so the
-      # checkout never contains it — without this step every scheduled run silently
-      # skipped matching/tailoring/outreach ("master résumé not found"). The secret
-      # holds the full contents of master_resume.yaml.
       # Materialize the networking roster from a secret. It carries real people's
       # names and LinkedIn URLs and this repo is PUBLIC, so — like the master
       # résumé — it is git-ignored and never present in the checkout. Unset means
@@ -160,6 +160,10 @@ jobs:
           fi
           echo "roster materialized ($(wc -c < networking_targets.yaml) bytes)"
 
+      # Materialize the master résumé from a secret. It is PII and git-ignored, so the
+      # checkout never contains it — without this step every scheduled run silently
+      # skipped matching/tailoring/outreach ("master résumé not found"). The secret
+      # holds the full contents of master_resume.yaml; `make resume-push` refreshes it.
       - name: Write master résumé
         env:
           MASTER_RESUME_YAML: ${{ secrets.MASTER_RESUME_YAML }}

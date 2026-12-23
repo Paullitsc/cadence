@@ -43,6 +43,9 @@ class Experience(BaseModel):
 class Project(BaseModel):
     name: str
     url: Optional[str] = None
+    # Precheck this project in the review app on every not-yet-reviewed application,
+    # including ones tailored before the project was added (review/selection.py).
+    featured: bool = False
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     bullets: list[Bullet] = Field(default_factory=list)
@@ -73,6 +76,9 @@ class MasterResume(BaseModel):
     location: Optional[str] = None
     links: Links = Field(default_factory=Links)
     summary: Optional[str] = None
+    # Replaces ``summary`` on embedded/firmware/FPGA/hardware roles — see
+    # resume/matching.py:resume_for_job. Unset -> ``summary`` is used everywhere.
+    summary_embedded: Optional[str] = None
     # Citizenship is tailored per-job (see resume/matching.py:is_canadian_job) rather
     # than baked into `summary` — most roles only need the default line, Canadian
     # roles get the fuller one. `citizenship_canada` falls back to `citizenship` when unset.

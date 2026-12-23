@@ -26,8 +26,11 @@ Every job is still scored (fit feeds bullet retrieval, sort order, and the
 high-priority flag), but ``fit_score_threshold`` only filters ATS/JSearch jobs —
 curated-source roles (``github_readme`` README tables, ``simplify`` listings.json,
 ``landedhq``) skip the gate entirely, since those feeds are already curated to
-real, open internships. ``max_applications_per_run`` still caps how many are
-prepared per run.
+real, open internships. Embedded roles with an internship title skip it too: long JDs
+dilute the similarity, and real firmware internships score around 0.20.
+``max_applications_per_run`` still caps how many are
+prepared per run, with ``embedded_application_share`` of those slots held for
+embedded/hardware roles (``select_for_run``).
 
 Reads ``ctx.data["new_jobs"]`` (from the ``source`` stage) and hands the prepared
 applications to ``draft_outreach``/``sync_tracker`` via ``ctx.data["prepared"]``.
@@ -37,12 +40,14 @@ tailoring + no-op Drive upload).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
 from ..logging_config import get_logger
 from ..models import (
     DATA_LLM_CALLS_SAVED,
+    DATA_LLM_FAILURES,
     DATA_NEW_JOBS,
     DATA_PREPARED,
     DATA_RESUME,
@@ -61,9 +66,15 @@ from ..resume import (
     tailor_resume,
     to_yaml,
 )
-from ..resume.grouping import cluster_jobs, cv_cache_key
+from ..resume.grouping import cluster_jobs, cv_cache_key, profile_fingerprint
 from ..resume.llm import build_default_complete
-from ..resume.matching import is_canadian_job, job_text
+from ..resume.matching import (
+    MatchResult,
+    is_canadian_job,
+    is_embedded_job,
+    job_text,
+    resume_for_job,
+)
 from ..resume.models import BulletRef
 from ..resume.render import write_and_render_one_page
 from ..tracker.auth import build_tracker_services, tracker_configured
@@ -78,7 +89,15 @@ NAME = "match_and_slice"
 # them; it's only there to filter noise out of the ATS/JSearch feeds.
 _CURATED_SOURCES = frozenset({JobSource.GITHUB_README, JobSource.SIMPLIFY, JobSource.LANDEDHQ})
 
+_INTERN_TITLE_RE = re.compile(r"\b(?:intern(?:ship)?s?|co-?ops?|student)\b", re.IGNORECASE)
+
 log = get_logger(__name__)
+
+
+def _skips_fit_gate(job: Job) -> bool:
+    return job.source_feed in _CURATED_SOURCES or (
+        is_embedded_job(job) and bool(_INTERN_TITLE_RE.search(job.title))
+    )
 
 
 @dataclass
@@ -111,6 +130,24 @@ class _ClusterCv:
     used_llm: bool = False
     llm_review_flag: bool = False  # the tailoring LLM asked for a closer human look
     from_cache: bool = False
+    llm_failed: bool = False
+
+
+def select_for_run(
+    scored: list[tuple[Job, MatchResult]], cap: int, embedded_share: float
+) -> list[tuple[Job, MatchResult]]:
+    """The jobs worth preparing this run, best fit first.
+
+    Up to ``embedded_share`` of the ``cap`` slots go to the best-fit embedded roles;
+    everything else — including slots no embedded role claimed — is filled by fit.
+    """
+    ranked = sorted(scored, key=lambda jm: jm[1].fit_score, reverse=True)
+    cap = max(0, cap)
+    reserved = round(cap * min(1.0, max(0.0, embedded_share)))
+    chosen = [i for i, (job, _) in enumerate(ranked) if is_embedded_job(job)][:reserved]
+    taken = set(chosen)
+    chosen += [i for i in range(len(ranked)) if i not in taken][: cap - len(chosen)]
+    return [ranked[i] for i in sorted(chosen)]
 
 
 def _identical_cached_cv(
@@ -148,7 +185,10 @@ def _cluster_cv(
     cache key so a US and a Canadian job never reuse each other's CV.
     """
     s = settings
-    key = cv_cache_key([b.id for b in match.top_bullets], match.keywords, canadian=is_canadian)
+    key = cv_cache_key(
+        [b.id for b in match.top_bullets], match.keywords, canadian=is_canadian,
+        profile=profile_fingerprint(resume),
+    )
     try:
         entry = storage.get_cv_cache(key)
     except Exception as exc:
@@ -194,6 +234,15 @@ def _cluster_cv(
     yaml_text = to_yaml(render.cv_doc)
     recommendation = [{"id": tb.ref.id, "text": tb.text} for tb in render.bullets]
 
+    def _remember(new_entry: CvCacheEntry) -> None:
+        if tailored.llm_failed:
+            return  # untailored fallback: caching it would outlive the outage
+        try:
+            storage.save_cv_cache(new_entry)
+            cache_entries.append(new_entry)
+        except Exception as exc:
+            log.warning("cv cache write failed", extra={"error": repr(exc)})
+
     # Content dedupe: different cache keys (e.g. different JD keyword sets) can still
     # tailor to a byte-identical CV. Reuse the twin's Drive link instead of minting a
     # duplicate Drive file — the sheet then shows "same as row N", not a second link
@@ -205,19 +254,16 @@ def _cluster_cv(
             "identical CV content; reusing existing artifact",
             extra={"company": job.company_name, "twin_key": twin.cache_key},
         )
-        new_entry = CvCacheEntry(
-            cache_key=key,
-            tailored_resume_yaml=yaml_text,
-            cv_drive_link=twin.cv_drive_link,
-            drive_file_id=twin.drive_file_id,
-            pdf_path=render.pdf_path or twin.pdf_path,
-            recommended_bullets=recommendation,
+        _remember(
+            CvCacheEntry(
+                cache_key=key,
+                tailored_resume_yaml=yaml_text,
+                cv_drive_link=twin.cv_drive_link,
+                drive_file_id=twin.drive_file_id,
+                pdf_path=render.pdf_path or twin.pdf_path,
+                recommended_bullets=recommendation,
+            )
         )
-        try:
-            storage.save_cv_cache(new_entry)
-            cache_entries.append(new_entry)
-        except Exception as exc:
-            log.warning("cv cache write failed", extra={"error": repr(exc)})
         return _ClusterCv(
             yaml_text=yaml_text,
             bullets=recommendation,
@@ -226,6 +272,7 @@ def _cluster_cv(
             drive_link=twin.cv_drive_link,
             used_llm=tailored.used_llm,
             llm_review_flag=tailored.human_review,
+            llm_failed=tailored.llm_failed,
         )
 
     drive_link = None
@@ -239,19 +286,16 @@ def _cluster_cv(
         if uploaded is not None:
             drive_link, drive_file_id = uploaded.web_view_link, uploaded.file_id
 
-    new_entry = CvCacheEntry(
-        cache_key=key,
-        tailored_resume_yaml=yaml_text,
-        cv_drive_link=drive_link,
-        drive_file_id=drive_file_id,
-        pdf_path=render.pdf_path,
-        recommended_bullets=recommendation,
+    _remember(
+        CvCacheEntry(
+            cache_key=key,
+            tailored_resume_yaml=yaml_text,
+            cv_drive_link=drive_link,
+            drive_file_id=drive_file_id,
+            pdf_path=render.pdf_path,
+            recommended_bullets=recommendation,
+        )
     )
-    try:
-        storage.save_cv_cache(new_entry)
-        cache_entries.append(new_entry)
-    except Exception as exc:
-        log.warning("cv cache write failed", extra={"error": repr(exc)})
 
     return _ClusterCv(
         yaml_text=yaml_text,
@@ -261,6 +305,7 @@ def _cluster_cv(
         drive_link=drive_link,
         used_llm=tailored.used_llm,
         llm_review_flag=tailored.human_review,
+        llm_failed=tailored.llm_failed,
     )
 
 
@@ -298,7 +343,7 @@ def run(ctx: StageContext) -> StageResult:
         match = score_job(
             job, bullets, bullet_vectors, embedder, resume=resume, top_k=s.top_k_bullets
         )
-        if job.source_feed not in _CURATED_SOURCES and match.fit_score < s.fit_score_threshold:
+        if match.fit_score < s.fit_score_threshold and not _skips_fit_gate(job):
             log.info(
                 "below fit threshold; skipping",
                 extra={"run_id": ctx.run_id, "company": job.company_name,
@@ -309,8 +354,7 @@ def run(ctx: StageContext) -> StageResult:
 
     # --- Cost/volume guard: prepare only the BEST-fit roles this run. Everything
     # above threshold was scored; only the top-N spend LLM calls + a PDF render.
-    scored.sort(key=lambda jm: jm[1].fit_score, reverse=True)
-    capped = scored[: max(0, s.max_applications_per_run)]
+    capped = select_for_run(scored, s.max_applications_per_run, s.embedded_application_share)
     if len(capped) < len(scored):
         log.info(
             "application cap applied",
@@ -320,15 +364,16 @@ def run(ctx: StageContext) -> StageResult:
 
     # --- Phase 5: cluster the capped list so similar JDs share ONE tailored CV. ---
     # The vectors were computed for scoring — clustering costs nothing extra.
-    # group_keys=canadian_flags keeps a Canadian and a non-Canadian role from
-    # sharing a CV even with a near-identical JD (the citizenship line differs).
+    # group_keys keeps roles whose header differs from sharing a CV even with a
+    # near-identical JD: Canadian (citizenship line) and embedded (summary line).
     canadian_flags = [is_canadian_job(job) for job, _ in capped]
+    profiles = [resume_for_job(resume, job) for job, _ in capped]
     clusters = cluster_jobs(
         [m.jd_vector for _, m in capped],
         [m.keywords for _, m in capped],
         similarity_threshold=s.cv_group_similarity,
         keyword_overlap_threshold=s.cv_group_keyword_overlap,
-        group_keys=canadian_flags,
+        group_keys=[(c, p.summary) for c, p in zip(canadian_flags, profiles)],
     )
     if len(clusters) < len(capped):
         log.info(
@@ -345,6 +390,7 @@ def run(ctx: StageContext) -> StageResult:
     # --- Pass 2: tailor + render + upload ONCE per cluster, then store every member. ---
     prepared: list[PreparedApplication] = []
     cache_hits = 0
+    llm_failures = 0
     cv_by_index: dict[int, _ClusterCv] = {}
     storage = ctx.get_storage()
     # One snapshot for the whole run, not one storage.list_cv_cache() per cluster
@@ -357,11 +403,13 @@ def run(ctx: StageContext) -> StageResult:
         cache_entries = []
     for cluster in clusters:
         rep_job, rep_match = capped[cluster.representative]
-        cv = _cluster_cv(rep_job, rep_match, resume=resume, complete=complete,
+        cv = _cluster_cv(rep_job, rep_match, resume=profiles[cluster.representative],
+                         complete=complete,
                          settings=s, storage=storage, drive=drive, cache_entries=cache_entries,
                          is_canadian=canadian_flags[cluster.representative])
         if cv.from_cache:
             cache_hits += 1
+        llm_failures += cv.llm_failed
         for idx in cluster.members:
             cv_by_index[idx] = cv
 
@@ -419,6 +467,7 @@ def run(ctx: StageContext) -> StageResult:
     ctx.data[DATA_PREPARED] = prepared
     ctx.data[DATA_RESUME] = resume  # reused by draft_outreach (no reload/relog)
     ctx.data[DATA_LLM_CALLS_SAVED] = llm_calls_saved  # shown in the digest header
+    ctx.data[DATA_LLM_FAILURES] = llm_failures
     counts = {
         "jobs_scored": len(jobs),
         "above_threshold": len(scored),
@@ -429,9 +478,18 @@ def run(ctx: StageContext) -> StageResult:
         "cv_reused_in_run": reused_in_run,
         "cv_cache_hits": cache_hits,
         "llm_calls_saved": llm_calls_saved,
+        "llm_failures": llm_failures,
+        "embedded_prepared": sum(1 for p in prepared if is_embedded_job(p.job)),
     }
+    # Each failure degrades to an untailored CV, which is fine once; every call
+    # failing is an outage (no credits, revoked key) that must not read "success".
+    llm_attempts = len(clusters) - cache_hits
+    llm_down = llm_failures > 0 and llm_failures == llm_attempts
+    notes = f"prepared={len(prepared)}"
+    if llm_down:
+        notes += f"; all {llm_failures} tailoring LLM calls failed (check API credits/key)"
     log.info("stage done", extra={"run_id": ctx.run_id, "stage": NAME, **counts})
-    return StageResult(name=NAME, counts=counts, notes=f"prepared={len(prepared)}")
+    return StageResult(name=NAME, counts=counts, notes=notes, ok=not llm_down)
 
 
 if __name__ == "__main__":

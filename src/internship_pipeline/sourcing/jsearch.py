@@ -9,7 +9,7 @@ Confirmed live against RapidAPI on 2026-07-01: the search endpoint is
 404s — JSearch has since versioned it), and the response nests jobs one level
 deeper than before: ``{"data": {"jobs": [...], "cursor": ...}}`` rather than
 ``{"data": [...]}``. Per-job field names (``job_title``, ``job_apply_link``,
-etc.) are unchanged. Parsing stays defensive regardless (a missing/renamed
+etc.) are unchanged; ``job_description`` (full JD text) confirmed 2026-12-23. Parsing stays defensive regardless (a missing/renamed
 field degrades to "skip row" rather than crashing).
 """
 
@@ -48,6 +48,7 @@ def parse_jsearch(payload: dict[str, Any]) -> list[Job]:
                 active=True,
                 source="jsearch",
                 source_feed=JobSource.JSEARCH,
+                description=d.get("job_description") or None,
             )
         )
     return jobs

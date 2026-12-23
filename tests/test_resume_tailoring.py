@@ -145,7 +145,7 @@ def test_tailoring_drops_unknown_ids_from_llm():
 
     result = tailor_resume(
         jd_text=JD, keywords=keywords, candidate_bullets=bullets,
-        resume=resume, complete=fake_complete,
+        resume=resume, complete=fake_complete, max_bullets=5,
     )
     assert [tb.ref.id for tb in result.bullets] == [bullets[0].id]
 

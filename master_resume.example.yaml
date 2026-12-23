@@ -24,6 +24,10 @@ links:
 summary: >-
   Computer science student focused on backend and distributed systems.
 
+# Optional: replaces `summary` on embedded/firmware/FPGA/hardware roles.
+# summary_embedded: >-
+#   Computer engineering student focused on firmware and digital design.
+
 # Optional citizenship line, appended to the summary and tailored PER JOB (not
 # just rendered verbatim like the rest of this file): `citizenship` is used for
 # every role; `citizenship_canada` — if set — replaces it for roles whose
@@ -78,6 +82,7 @@ experiences:
 projects:
   - name: Placeholder Project
     url: https://github.com/example/placeholder
+    # featured: true          # precheck in the review app for every unreviewed job
     start_date: "2024-01"     # optional; "YYYY-MM" or "present" (shown like Resume.tex)
     end_date: present
     bullets:

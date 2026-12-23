@@ -201,9 +201,15 @@ def test_sample_roster_round_trips_byte_for_byte(tmp_path):
 
 
 @pytest.mark.skipif(not REPO_TARGETS.exists(), reason="private roster not present")
-def test_real_roster_round_trips_byte_for_byte(tmp_path):
-    """Same check against Paul's real (git-ignored) roster when it is available."""
-    _assert_round_trips(REPO_TARGETS, tmp_path)
+def test_real_roster_rewrite_is_lossless_and_stable(tmp_path):
+    """Paul's real roster is hand-edited, so its first rewrite may re-wrap a line;
+    it must lose nothing, and the canonical result must then round-trip exactly."""
+    copy = tmp_path / "networking_targets.yaml"
+    copy.write_text(REPO_TARGETS.read_text(encoding="utf-8"), encoding="utf-8")
+    campaign, targets = load_targets(copy)
+    write_targets(copy, campaign, targets)
+    assert load_targets(copy) == (campaign, targets)
+    _assert_round_trips(copy, tmp_path)
 
 
 def test_dump_keeps_the_files_key_order(tmp_path):

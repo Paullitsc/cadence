@@ -1,7 +1,7 @@
 """Pure selection logic for the review app (no I/O, fixture-testable).
 
 Two jobs: turn a stored application + the master résumé into the checkbox model
-the UI shows (AI-recommended bullets prechecked, everything else offered), and
+the UI shows (AI picks and featured projects prechecked, the rest offered), and
 turn the human's checked ids back into the priority-ordered ``TailoredBullet``
 list the renderer consumes.
 """
@@ -66,6 +66,8 @@ class BulletOption:
     text: str  # the text that will render if kept (tailored when recommended)
     recommended: bool = False
     order: Optional[int] = None  # priority position within the recommendation
+    selected: bool = False  # checkbox state when the page opens
+    featured: bool = False  # from a project marked ``featured`` in the master résumé
 
 
 @dataclass
@@ -78,20 +80,55 @@ class EntryOptions:
     bullets: list[BulletOption] = field(default_factory=list)
 
 
+_MIN_KEPT_PICKS = 4
+
+
+def _featured_ids(resume: MasterResume, refs: list[BulletRef]) -> set[str]:
+    return {
+        r.id for r in refs if r.source == "project" and resume.projects[r.parent_index].featured
+    }
+
+
+def initial_selection(
+    app: Application, refs: list[BulletRef], rec: dict[str, tuple[int, str]], featured: set[str]
+) -> set[str]:
+    """Which bullets start checked.
+
+    A reviewed application reopens with the human's own final selection. Otherwise
+    it is the AI's recommendation plus every ``featured`` project — an application
+    tailored before that project existed could not have recommended it. To keep the
+    page about as full as it was, each bullet added that way displaces one
+    lowest-priority pick (projects before work experience), always keeping at least
+    ``_MIN_KEPT_PICKS`` of them.
+    """
+    known = {r.id for r in refs}
+    final = {str(b.get("id", "")) for b in app.final_bullets} & known
+    if final:
+        return final
+    selected = set(rec) | featured
+    source = {r.id: r.source for r in refs}
+    displaceable = sorted(
+        (rid for rid in rec if rid not in featured),
+        key=lambda rid: (source[rid] == "project", rec[rid][0]),
+        reverse=True,
+    )
+    added = featured - set(rec)
+    room = max(0, len(displaceable) - _MIN_KEPT_PICKS)
+    return selected - set(displaceable[: min(room, len(added))])
+
+
 def entry_options(resume: MasterResume, app: Application) -> list[EntryOptions]:
     """The full experience/project checkbox model, in master-résumé order."""
     refs = all_bullets(resume)
     rec = _recommendation_map(app, refs)
+    featured = _featured_ids(resume, refs)
+    selected = initial_selection(app, refs, rec, featured)
 
     entries: dict[tuple[str, int], EntryOptions] = {}
     for source, items in (("experience", resume.experiences), ("project", resume.projects)):
         for idx, item in enumerate(items):
-            if source == "experience":
-                title = f"{item.role} — {item.company}"
-                dates = " – ".join(d for d in (item.start_date, item.end_date) if d)
-            else:
-                title = item.name
-                dates = " – ".join(d for d in (item.start_date, item.end_date) if d)
+            title = f"{item.role} — {item.company}" if source == "experience" else item.name
+            dates = " – ".join(d for d in (item.start_date, item.end_date) if d)
             entries[(source, idx)] = EntryOptions(source=source, title=title, subtitle=dates)
 
     for ref in refs:
@@ -103,6 +140,8 @@ def entry_options(resume: MasterResume, app: Application) -> list[EntryOptions]:
                 text=text or ref.text,
                 recommended=recommended,
                 order=order,
+                selected=ref.id in selected,
+                featured=ref.id in featured,
             )
         )
     # Master order: all experiences, then all projects (entries with no bullets in

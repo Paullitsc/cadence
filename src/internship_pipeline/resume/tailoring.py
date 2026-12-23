@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 from ..logging_config import get_logger
 from .llm import CompleteFn, resume_system_blocks
-from .matching import content_tokens
+from .matching import content_tokens, tokenize
 from .models import BulletRef, MasterResume
 
 log = get_logger(__name__)
@@ -61,7 +61,9 @@ SYSTEM_INSTRUCTIONS = (
     "is still uncovered.\n"
     "3. When bullets are otherwise comparable, prefer the one with concrete, "
     "quantified impact.\n"
-    "4. Order strongest-and-most-relevant first.\n"
+    "4. Order strongest-and-most-relevant first. For embedded, firmware, FPGA or "
+    "hardware roles, low-level work (assembly, C/C++, drivers, VHDL, robotics) comes "
+    "before web and data work.\n"
     "5. FILL THE PAGE: the rendered résumé must be a full single page dense with "
     "relevant information, so return as close to the requested number of bullets "
     "as the material allows. After covering the core requirements, keep adding the "
@@ -135,8 +137,16 @@ def bold_keywords(text: str, keywords: list[str]) -> str:
     kws = sorted({k.strip() for k in keywords if k and k.strip()}, key=len, reverse=True)
     if not text or not kws:
         return text
+
+    def _alternative(keyword: str) -> str:
+        if len(keyword) > 1:
+            return re.escape(keyword)
+        # A one-letter language must be its own word, in capitals: "C" but never
+        # the C of "C++", "C-MAPSS" or "Objective-C".
+        return rf"(?<![-/.])(?-i:{re.escape(keyword.upper())})(?![-+#.]\w|[+#])"
+
     pattern = re.compile(
-        r"(?<![\w*])(" + "|".join(re.escape(k) for k in kws) + r")(?![\w*])",
+        r"(?<![\w*])(" + "|".join(_alternative(k) for k in kws) + r")(?![\w*])",
         re.IGNORECASE,
     )
 
@@ -164,6 +174,18 @@ class TailorResult:
     bullets: list[TailoredBullet] = field(default_factory=list)
     human_review: bool = False
     used_llm: bool = False
+    llm_failed: bool = False  # an LLM was configured but its call errored
+
+
+def unsupported_numbers(candidate_text: str, bullet_text: str) -> set[str]:
+    """Numbers in a rephrase that its OWN bullet doesn't contain.
+
+    The input vocabulary includes the job description, so on its own it would let a
+    rephrase claim "5 years" simply because the JD asked for it. Technologies named
+    in the JD are deliberately allowed: the human checks those in the review app.
+    """
+    supported = set(tokenize(bullet_text))
+    return {t for t in tokenize(candidate_text) if t[0].isdigit() and t not in supported}
 
 
 def _input_vocab(jd_text: str, keywords: list[str], candidate_bullets: list[BulletRef]) -> set[str]:
@@ -232,6 +254,39 @@ def build_user_text(jd_text: str, keywords: list[str], candidate_bullets: list[B
     return "\n".join(lines)
 
 
+# The one-page trim drops bullets from the end and usually leaves 8-12.
+_SURVIVES_TRIM = 8
+_MIN_EXPERIENCE_BULLETS = 3
+
+
+def keep_experience(
+    bullets: list[TailoredBullet], candidates: list[TailoredBullet], max_bullets: int
+) -> list[TailoredBullet]:
+    """Guarantee work experience on the page.
+
+    On embedded roles every relevant bullet can be a project, which would leave the
+    CV without a single job on it. Pulls the best experience bullets (already selected
+    ones first, then ``candidates`` in fit order) to where the trim can't reach them.
+    """
+    if max_bullets < _SURVIVES_TRIM:
+        return bullets
+
+    def is_job(b: TailoredBullet) -> bool:
+        return b.ref.source == "experience"
+
+    missing = _MIN_EXPERIENCE_BULLETS - sum(map(is_job, bullets[:_SURVIVES_TRIM]))
+    if missing <= 0:
+        return bullets
+    chosen = {b.ref.id for b in bullets}
+    pool = [b for b in bullets[_SURVIVES_TRIM:] if is_job(b)]
+    pool += [b for b in candidates if is_job(b) and b.ref.id not in chosen]
+    pulled = pool[:missing]
+    pulled_ids = {b.ref.id for b in pulled}
+    rest = [b for b in bullets if b.ref.id not in pulled_ids]
+    at = _SURVIVES_TRIM - len(pulled)
+    return (rest[:at] + pulled + rest[at:])[:max_bullets]
+
+
 def tailor_resume(
     *,
     jd_text: str,
@@ -258,10 +313,14 @@ def tailor_resume(
             for r in refs
         ]
 
+    def _top_verbatim() -> list[TailoredBullet]:
+        refs = _verbatim(candidate_bullets)
+        return keep_experience(refs[:max_bullets], refs, max_bullets)
+
     if complete is None:
         # Deterministic select-only: keep the (already fit-ordered) bullets verbatim.
         return TailorResult(
-            bullets=_verbatim(candidate_bullets[:max_bullets]),
+            bullets=_top_verbatim(),
             human_review=human_review,
             used_llm=False,
         )
@@ -276,16 +335,17 @@ def tailor_resume(
             extra={"error": repr(exc)},
         )
         return TailorResult(
-            bullets=_verbatim(candidate_bullets[:max_bullets]),
+            bullets=_top_verbatim(),
             human_review=human_review,
             used_llm=False,
+            llm_failed=True,
         )
 
     selected = data.get("selected") if isinstance(data, dict) else None
     if not isinstance(selected, list):
         log.warning("LLM returned no usable selection; falling back to verbatim top bullets")
         return TailorResult(
-            bullets=_verbatim(candidate_bullets[:max_bullets]),
+            bullets=_top_verbatim(),
             human_review=human_review,
             used_llm=True,
         )
@@ -296,11 +356,18 @@ def tailor_resume(
         if not isinstance(item, dict):
             continue
         rid = item.get("id")
-        ref = by_id.get(rid)
+        ref = by_id.get(rid) if isinstance(rid, str) else None
         if ref is None or rid in seen:  # unknown or duplicate id -> drop (no fabrication)
             continue
         seen.add(rid)
-        text = enforce_grounding(str(item.get("text", ref.text)), ref.text, vocab)
+        text = enforce_grounding(str(item.get("text") or ref.text), ref.text, vocab)
+        numbers = unsupported_numbers(text, ref.searchable_text())
+        if numbers:
+            log.warning(
+                "rephrase used a number its bullet doesn't contain; keeping verbatim bullet",
+                extra={"unsupported_numbers": sorted(numbers)},
+            )
+            text = ref.text
         out.append(
             TailoredBullet(
                 ref=ref, text=emphasize(text, master_text=ref.text, keywords=keywords)
@@ -311,6 +378,7 @@ def tailor_resume(
 
     if not out:  # nothing usable came back — keep the résumé non-empty
         out = _verbatim(candidate_bullets[:max_bullets])
+    out = keep_experience(out, _verbatim(candidate_bullets), max_bullets)
 
     llm_flag = bool(data.get("human_review")) if isinstance(data, dict) else False
     return TailorResult(bullets=out, human_review=human_review or llm_flag, used_llm=True)

@@ -24,6 +24,7 @@ from ..logging_config import get_logger
 from ..models import (
     DATA_JOBS_TOTAL,
     DATA_LLM_CALLS_SAVED,
+    DATA_LLM_FAILURES,
     DATA_NEW_JOBS,
     DATA_PREPARED,
     DATA_TRACKER_ROWS_REMOVED,
@@ -84,9 +85,11 @@ def _expire_old_postings(storage, settings) -> int:
     """
     if settings.posting_max_age_days <= 0:
         return 0
+    pending = storage.list_applications(status="pending_review")
+    jobs = storage.get_jobs(app.dedupe_key for app in pending)
     expired = 0
-    for app in storage.list_applications(status="pending_review"):
-        job = storage.get_job(app.dedupe_key)
+    for app in pending:
+        job = jobs.get(app.dedupe_key)
         if job is not None and posted_older_than(job, settings.posting_max_age_days):
             app.status = "expired"
             storage.save_application(app)
@@ -146,6 +149,7 @@ def run(ctx: StageContext) -> StageResult:
         "applications_pending": len(pending_apps),
         "applications_expired": expired_count,
         "llm_calls_saved": ctx.data.get(DATA_LLM_CALLS_SAVED, 0),
+        "llm_failures": ctx.data.get(DATA_LLM_FAILURES, 0),
         "outreach_pending": len(pending_outreach),
         # Rows the human set to rejected/withdrawn, deleted by this run's sync.
         "tracker_rows_removed": ctx.data.get(DATA_TRACKER_ROWS_REMOVED, 0),

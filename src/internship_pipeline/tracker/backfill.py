@@ -8,8 +8,8 @@ destroyed with it — only ``tailored_resume_yaml`` survived (in storage). This
 command re-renders every stored application's PDF locally from that YAML (free —
 no LLM call), uploads it to the shared Drive folder, saves the ``cv_drive_link``
 back onto the application row, and syncs the tracker sheet. Requires the tracker
-to be configured (see ACTIONS_FOR_PAUL.md); RenderCV must be installed for the
-PDF step (``uv sync --extra render``).
+to be configured (see ACTIONS_FOR_PAUL.md) and a LaTeX engine on PATH for the PDF
+step (``brew install tectonic``).
 
 Idempotent: applications that already have a ``cv_drive_link`` are skipped, and
 Drive uploads update-by-name rather than duplicating.
@@ -53,7 +53,7 @@ def backfill_application(app: Application, *, settings, storage: Storage, drive)
     yaml_path, pdf_path = write_and_render(cv_doc, settings.resume_output_dir, app.dedupe_key)
     if pdf_path is None:
         log.warning(
-            "PDF render unavailable (install the 'render' extra); skipping",
+            "PDF render failed (is a LaTeX engine installed?); skipping",
             extra={"key": app.dedupe_key, "yaml": yaml_path},
         )
         return False

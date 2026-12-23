@@ -48,3 +48,21 @@ def test_get_all_stops_after_a_short_page():
     entries = store.list_suppressions()
 
     assert entries == ["only@x.com"]
+
+
+def test_every_paginated_list_orders_by_a_unique_column():
+    orders: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        orders[request.url.path.rsplit("/", 1)[-1]] = request.url.params.get("order", "")
+        return httpx.Response(200, json=[])
+
+    store = _mocked_store(handler)
+    for call in (store.list_applications, store.list_outreach, store.list_cv_cache,
+                 store.list_people, store.list_suppressions, lambda: store.stale_job_keys("x")):
+        call()
+    unique = {"applications": "dedupe_key", "outreach": "outreach_id", "cv_cache": "cache_key",
+              "people": "person_id", "suppressions": "entry", "jobs": "dedupe_key"}
+    assert {t: o.split(",")[-1] for t, o in orders.items()} == {
+        t: f"{c}.asc" for t, c in unique.items()
+    }

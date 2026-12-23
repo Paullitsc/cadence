@@ -62,6 +62,8 @@ class SupabaseStore(Storage):
         Uses the ``Range`` header (PostgREST's pagination mechanism) rather than
         trusting a plain GET to return the full table. Stops once a page comes
         back short of ``_PAGE_SIZE`` — no dependency on a ``Content-Range`` total.
+        ``params["order"]`` must end in a unique column: with ties, Postgres may
+        order each page differently and rows get skipped or repeated across pages.
         """
         rows: list[dict] = []
         offset = 0
@@ -110,7 +112,8 @@ class SupabaseStore(Storage):
 
     def stale_job_keys(self, cutoff_iso: str) -> set[str]:
         rows = self._get_all(
-            "jobs", {"select": "dedupe_key", "last_seen_at": f"lt.{cutoff_iso}"}
+            "jobs",
+            {"select": "dedupe_key", "last_seen_at": f"lt.{cutoff_iso}", "order": "dedupe_key.asc"},
         )
         return {row["dedupe_key"] for row in rows}
 
@@ -175,9 +178,21 @@ class SupabaseStore(Storage):
         )
         resp.raise_for_status()
         rows = resp.json()
-        if not rows:
-            return None
-        row = rows[0]
+        return None if not rows else self._row_to_job(rows[0])
+
+    def get_jobs(self, keys: Iterable[str]) -> dict[str, Job]:
+        found: dict[str, Job] = {}
+        for chunk in chunked(list(keys), 100):
+            resp = self.client.get(
+                f"{self.base}/jobs",
+                params={"select": "*", "dedupe_key": f"in.({','.join(chunk)})"},
+            )
+            resp.raise_for_status()
+            found.update({row["dedupe_key"]: self._row_to_job(row) for row in resp.json()})
+        return found
+
+    @staticmethod
+    def _row_to_job(row: dict) -> Job:
         return Job(
             company_name=row["company_name"],
             title=row["title"],
@@ -265,7 +280,7 @@ class SupabaseStore(Storage):
         return None if not rows else self._row_to_application(rows[0])
 
     def list_applications(self, status: Optional[str] = None) -> list[Application]:
-        params = {"select": "*", "order": "fit_score.desc"}
+        params = {"select": "*", "order": "fit_score.desc,dedupe_key.asc"}
         if status is not None:
             params["status"] = f"eq.{status}"
         return [self._row_to_application(r) for r in self._get_all("applications", params)]
@@ -347,7 +362,7 @@ class SupabaseStore(Storage):
         return None if not rows else self._row_to_outreach(rows[0])
 
     def list_outreach(self, status: Optional[str] = None) -> list[Outreach]:
-        params = {"select": "*", "order": "created_at.desc"}
+        params = {"select": "*", "order": "created_at.desc,outreach_id.asc"}
         if status is not None:
             params["status"] = f"eq.{status}"
         return [self._row_to_outreach(r) for r in self._get_all("outreach", params)]
@@ -377,7 +392,7 @@ class SupabaseStore(Storage):
         )
 
     def list_cv_cache(self) -> list[CvCacheEntry]:
-        rows = self._get_all("cv_cache", {"select": "*", "order": "created_at.asc"})
+        rows = self._get_all("cv_cache", {"select": "*", "order": "created_at.asc,cache_key.asc"})
         return [self._row_to_cv_cache(r) for r in rows]
 
     def save_cv_cache(self, entry: CvCacheEntry) -> None:
@@ -488,7 +503,8 @@ class SupabaseStore(Storage):
         resp.raise_for_status()
 
     def list_suppressions(self) -> list[str]:
-        return [r["entry"] for r in self._get_all("suppressions", {"select": "entry"})]
+        rows = self._get_all("suppressions", {"select": "entry", "order": "entry.asc"})
+        return [r["entry"] for r in rows]
 
     def is_suppressed(self, email: str) -> bool:
         return suppression_matches(email, self.list_suppressions())

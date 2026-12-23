@@ -46,6 +46,7 @@ from ..outreach.gmail import default_draft_fn
 from ..outreach.suppress import is_suppressed as suppression_check
 from ..resume import load_master_resume
 from ..resume.llm import build_default_complete
+from ..resume.matching import resume_for_job
 from ..sourcing.http import build_client
 
 NAME = "draft_outreach"
@@ -114,7 +115,7 @@ def run(ctx: StageContext) -> StageResult:
                 contact=contact,
                 keywords=item.keywords,
                 top_bullets=item.top_bullets,
-                resume=resume,
+                resume=resume_for_job(resume, job),
                 complete=complete,
                 human_review=high_priority,
             )

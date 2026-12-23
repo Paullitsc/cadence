@@ -39,8 +39,8 @@ STOPWORDS: frozenset[str] = frozenset(
 # terms that are genuinely relevant to the profile — this list is what lets a
 # JD-only term (nothing in the candidate's own résumé) still surface as a
 # recognized, boosted keyword. Single tokens only; multi-word phrases live in
-# _TECH_VOCAB_PHRASES below since the tokenizer splits on whitespace.
-_TECH_VOCAB: frozenset[str] = frozenset(
+# TECH_PHRASES below since the tokenizer splits on whitespace.
+TECH_VOCAB: frozenset[str] = frozenset(
     """
     python java javascript typescript c c++ c# go golang rust ruby php scala kotlin swift
     r matlab perl haskell elixir erlang clojure dart lua bash shell powershell assembly
@@ -64,14 +64,21 @@ _TECH_VOCAB: frozenset[str] = frozenset(
 
     algorithms oop functional-programming tdd agile scrum concurrency multithreading
 
-    embedded robotics iot security cybersecurity cryptography networking compilers
-    blockchain web3 fpga
+    security cybersecurity cryptography networking compilers blockchain web3
+
+    embedded firmware bare-metal rtos freertos zephyr bootloader microcontroller
+    microcontrollers mcu soc arm cortex-m cortex-a risc-v stm32 esp32 arduino
+    uart spi i2c can-bus canbus can-fd usb pcie ethernet ble jtag gpio dma interrupts
+    kernel drivers real-time low-level robotics ros ros2 iot mechatronics autosar
+    fpga asic rtl systemverilog uvm vivado quartus modelsim synthesis hdl
+    pcb schematic schematics altium kicad oscilloscope analog mixed-signal dsp
+    simulink labview hil electronics
     """.split()
 )
 
 # Legitimate multi-word tech phrases a JD is likely to use verbatim — checked against
 # bigrams (see extract_keywords) since a plain unigram vocab check can't match these.
-_TECH_VOCAB_PHRASES: frozenset[str] = frozenset(
+TECH_PHRASES: frozenset[str] = frozenset(
     {
         "machine learning", "deep learning", "computer vision",
         "natural language processing", "reinforcement learning",
@@ -79,8 +86,21 @@ _TECH_VOCAB_PHRASES: frozenset[str] = frozenset(
         "object oriented", "unit testing", "data engineering",
         "full stack", "front end", "back end", "cloud computing",
         "version control", "continuous integration", "continuous deployment",
+        "embedded systems", "embedded software", "embedded linux", "embedded c",
+        "device drivers", "linux kernel", "operating systems", "real time",
+        "bare metal", "computer architecture", "digital logic", "digital design",
+        "logic design", "circuit design", "timing analysis", "signal processing",
+        "control systems", "computer engineering", "electrical engineering",
     }
 )
+
+
+# The single most common embedded requirement is the one-letter language "C", which
+# the len > 1 token filter drops. Matched on the RAW text (uppercase, not part of
+# "C++"/"C#"/"C-suite"/"Series C") so list markers and initials don't trigger it.
+_C_LANGUAGE_RE = re.compile(r"(?<!Series )(?<![\w.+#&'’-])C(?![\w+#&'’-]|\.\w)")
+# "can" is a stopword, so "CAN bus" would vanish; join it before lowercasing.
+_CAN_BUS_RE = re.compile(r"\bCAN[ -]?(?:bus|BUS|Bus)\b")
 
 
 def tokenize(text: str) -> list[str]:
@@ -142,7 +162,16 @@ def job_text(job: Job) -> str:
     return " ".join(p for p in parts if p)
 
 
-_CANADIAN_PROVINCES = frozenset({"ab", "bc", "mb", "nb", "nl", "ns", "nt", "nu", "on", "pe", "qc", "sk", "yt"})
+_CANADIAN_PROVINCES = frozenset(
+    {"ab", "bc", "mb", "nb", "nl", "ns", "nt", "nu", "on", "pe", "qc", "sk", "yt"}
+)
+_CANADIAN_PROVINCE_NAMES = frozenset(
+    {
+        "alberta", "british columbia", "manitoba", "new brunswick", "nova scotia",
+        "newfoundland and labrador", "ontario", "prince edward island", "quebec",
+        "québec", "saskatchewan",
+    }
+)
 
 
 def is_canadian_job(job: Job) -> bool:
@@ -159,7 +188,51 @@ def is_canadian_job(job: Job) -> bool:
         parts = [p.strip() for p in low.split(",")]
         if any(p in _CANADIAN_PROVINCES for p in parts):
             return True
+        # Full names only after a city: "Ontario, CA" is California.
+        if any(p in _CANADIAN_PROVINCE_NAMES for p in parts[1:]):
+            return True
     return False
+
+
+_EMBEDDED_TITLE_RE = re.compile(
+    r"\b(?:embedded|firmware|fpga|asic|rtl|vlsi|hdl|verilog|hardware|electronics?|"
+    r"electrical|mechatronics?|robotics?|avionics|bootloader|kernel|pcb|"
+    r"device drivers?|bare[- ]metal|computer engineer(?:ing)?|"
+    r"(?:design|silicon|soc|digital) verification|verification engineer(?:ing)?|"
+    r"digital design|physical design|analog|mixed[- ]signal|integrated circuits?|rfic|dft|"
+    r"(?:ic|chip|soc) (?:design|architecture)|cpu architecture|"
+    r"silicon(?! valley)|semiconductors?|microcontrollers?|signal processing|"
+    r"controls? (?:engineer(?:ing)?|systems?|software))\b",
+    re.IGNORECASE,
+)
+# Unambiguous low-level terms: several of them in a JD mean an embedded role even
+# under a generic title ("Software Engineer Intern" on a firmware team).
+_EMBEDDED_JD_TERMS: frozenset[str] = frozenset(
+    """
+    embedded firmware rtos freertos zephyr bootloader microcontroller microcontrollers
+    bare-metal uart spi i2c jtag stm32 fpga verilog systemverilog vhdl rtl pcb oscilloscope
+    """.split()
+)
+_EMBEDDED_JD_MIN_TERMS = 3
+
+
+def is_embedded_job(job: Job) -> bool:
+    """Is this an embedded/firmware/FPGA/hardware-side role?
+
+    Title first (curated feeds carry nothing else), then the description. Decides
+    the résumé's summary line and which jobs the per-run embedded share covers.
+    """
+    if _EMBEDDED_TITLE_RE.search(job.title):
+        return True
+    terms = _EMBEDDED_JD_TERMS & set(tokenize(job.description or ""))
+    return len(terms) >= _EMBEDDED_JD_MIN_TERMS
+
+
+def resume_for_job(resume: MasterResume, job: Job) -> MasterResume:
+    """The master résumé with the summary line that suits this job's discipline."""
+    if resume.summary_embedded and is_embedded_job(job):
+        return resume.model_copy(update={"summary": resume.summary_embedded})
+    return resume
 
 
 def extract_keywords(jd_text: str, resume: MasterResume | None = None, top_n: int = 20) -> list[str]:
@@ -169,7 +242,8 @@ def extract_keywords(jd_text: str, resume: MasterResume | None = None, top_n: in
     match the known tech vocabulary (seed list + the candidate's real skills/tags)
     are boosted so the extracted keywords are the genuinely relevant ones.
     """
-    vocab = set(_TECH_VOCAB)
+    vocab = {*TECH_VOCAB, "c"}
+    phrases = set(TECH_PHRASES)
     if resume is not None:
         for skill in resume.skills.all():
             vocab.update(content_tokens(skill))
@@ -180,7 +254,15 @@ def extract_keywords(jd_text: str, resume: MasterResume | None = None, top_n: in
             for b in proj.bullets:
                 vocab.update(t.lower() for t in b.tags)
 
-    toks = [t for t in tokenize(jd_text) if t not in STOPWORDS and len(t) > 1]
+        # JDs write "control systems" where a tag says "control-systems".
+        phrases.update(t.replace("-", " ") for t in vocab if t.count("-") == 1)
+
+    has_c = bool(_C_LANGUAGE_RE.search(jd_text))
+    toks = [
+        t
+        for t in tokenize(_CAN_BUS_RE.sub("CAN-bus", jd_text))
+        if t not in STOPWORDS and (len(t) > 1 or (t == "c" and has_c))
+    ]
     scores: dict[str, float] = {}
     order: dict[str, int] = {}
     for i, tok in enumerate(toks):
@@ -191,7 +273,7 @@ def extract_keywords(jd_text: str, resume: MasterResume | None = None, top_n: in
     for i in range(len(toks) - 1):
         bigram = f"{toks[i]} {toks[i + 1]}"
         order.setdefault(bigram, i)
-        scores[bigram] = scores.get(bigram, 0.0) + (3.0 if bigram in _TECH_VOCAB_PHRASES else 1.5)
+        scores[bigram] = scores.get(bigram, 0.0) + (3.0 if bigram in phrases else 1.5)
 
     ranked = sorted(scores, key=lambda k: (-scores[k], order[k]))
     return ranked[:top_n]

@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     enable_simplify: bool = True
     simplify_listings_url: str = (
         "https://raw.githubusercontent.com/SimplifyJobs/"
-        "Summer2026-Internships/dev/.github/scripts/listings.json"
+        "Summer2027-Internships/dev/.github/scripts/listings.json"
     )
     # Extra SimplifyJobs-FORMAT listings.json feeds (comma-separated raw URLs),
     # fetched with the same parser and gated by ENABLE_SIMPLIFY. Default:
@@ -50,21 +50,21 @@ class Settings(BaseSettings):
     )
     # Curated internship repos that publish NO JSON feed — just a markdown table in
     # the README (parsed by sourcing/github_readme.py). Comma-separated raw URLs.
-    # Default: negarprh's Canadian tech internships — the 2026 list plus the 2027
-    # list kept in the same repo; table format confirmed live on 2026-07-07.
+    # Default: negarprh's Canadian tech internships (carries the Summer 2027 roles;
+    # the separate README-2027.md was folded in upstream and 404s — 2026-12-23).
     enable_github_readme: bool = True
     github_readme_urls: str = (
         "https://raw.githubusercontent.com/negarprh/"
-        "Canadian-Tech-Internships-2026/main/README.md,"
-        "https://raw.githubusercontent.com/negarprh/"
-        "Canadian-Tech-Internships-2026/main/README-2027.md"
+        "Canadian-Tech-Internships-2026/main/README.md"
     )
     # Optional tertiary aggregator (JSearch / RapidAPI). Off by default; the free
     # tier is hard-capped at 200 req/month, so keep page counts tiny.
     enable_jsearch: bool = False
     rapidapi_key: Optional[str] = None  # required only when enable_jsearch=True
     jsearch_host: str = "jsearch.p.rapidapi.com"
-    jsearch_query: str = "software engineer intern"
+    # Comma-separated searches, one request per page each: 2 queries x 1 page daily
+    # is ~62 requests/month against the 200 cap.
+    jsearch_query: str = "software engineer intern,embedded firmware engineer intern"
     jsearch_pages: int = 1
     # LandedHQ's job tracker (landedhq.dev/job-tracker) — curated internships, but
     # unlike every other feed the data sits behind a real signed-in account (Supabase
@@ -113,6 +113,11 @@ class Settings(BaseSettings):
     # go through LLM tailoring + PDF render + outreach drafting. Protects the
     # first live run (~1,200+ new jobs on day one) from an LLM/render blowout.
     max_applications_per_run: int = 40
+    # Share of those slots held for embedded/firmware/FPGA/hardware roles (see
+    # resume/matching.py:is_embedded_job), so the far more numerous SWE/data postings
+    # can't crowd them out. Slots without an embedded role to fill them go back to
+    # the best-fit rest. 0 disables.
+    embedded_application_share: float = 0.35
     # Comma-separated company names that always count as high-priority (dual-trigger
     # favorable-role flag). Parsed via ``target_company_set``.
     target_companies: str = ""
@@ -278,6 +283,11 @@ class Settings(BaseSettings):
     def extra_listings_url_list(self) -> list[str]:
         """Extra SimplifyJobs-format feed URLs (comma-separated → list)."""
         return [u.strip() for u in self.extra_listings_urls.split(",") if u.strip()]
+
+    @property
+    def jsearch_query_list(self) -> list[str]:
+        """JSearch queries to run (comma-separated → list)."""
+        return [q.strip() for q in self.jsearch_query.split(",") if q.strip()]
 
     @property
     def github_readme_url_list(self) -> list[str]:

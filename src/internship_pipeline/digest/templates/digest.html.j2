@@ -41,6 +41,10 @@
     <b>{{ counts.get('applications_prepared', 0) }}</b> applications prepared ·
     <b>{{ counts.get('llm_calls_saved', 0) }}</b> LLM calls saved (CV grouping)
   </div>
+  {% if counts.get('llm_failures', 0) %}
+  <p class="warn"><b>{{ counts.get('llm_failures', 0) }}</b> CV(s) were left untailored because
+    the LLM call failed — check your Anthropic credits/API key.</p>
+  {% endif %}
   {% if counts.get('applications_pending', 0) %}
   <p class="hint"><b>{{ counts.get('applications_pending', 0) }}</b> application(s) are waiting
     for your CV review — run <code>make review</code> to pick the bullets, check the one-page

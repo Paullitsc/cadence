@@ -66,6 +66,10 @@ class Storage(ABC):
         """
 
     @abstractmethod
+    def get_jobs(self, keys: Iterable[str]) -> dict[str, Job]:
+        """Batched ``get_job``: ``{dedupe key: job}`` for whichever ``keys`` exist."""
+
+    @abstractmethod
     def record_run(self, run: RunRecord) -> None:
         """Persist a ``runs`` row for the daily log."""
 

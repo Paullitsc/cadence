@@ -4,6 +4,7 @@ no LaTeX engine (conftest hides any real one)."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -227,3 +228,41 @@ def test_pending_rows_carry_pick_checkboxes_and_a_bulk_bar(review_app):
     assert "applyPick('pending')" in index
     # the row button arms the picker with that row ticked; it doesn't discard alone
     assert "startPick('pending','k1')" in index
+
+
+# --- initial checkbox state + live résumé reload -----------------------------------------
+def test_reopening_a_reviewed_app_restores_the_humans_selection(resume):
+    app = _app(status="reviewed", final_bullets=[{"id": ID_TESTS, "text": "x"}])
+    by_id = {b.id: b for e in entry_options(resume, app) for b in e.bullets}
+    assert [i for i, b in by_id.items() if b.selected] == [ID_TESTS]
+    assert by_id[ID_KAFKA].recommended  # the AI badge stays
+
+
+def test_featured_project_is_prechecked_in_place_of_the_weakest_pick(resume):
+    featured = resume.model_copy(deep=True)
+    featured.projects[0].featured = True
+    template = featured.projects[0].bullets[0]
+    older = [template.model_copy(update={"text": f"Older {i}"}) for i in range(6)]
+    featured.projects.append(
+        featured.projects[0].model_copy(update={"name": "Old", "featured": False, "bullets": older})
+    )
+    old_ids = [r.id for r in all_bullets(featured) if r.parent == "Old"]
+    app = _app(recommended_bullets=[{"id": i, "text": ""} for i in [*old_ids, ID_KAFKA]])
+    selected = {b.id for e in entry_options(featured, app) for b in e.bullets if b.selected}
+    # One bullet added → the weakest PROJECT pick goes, not the job.
+    assert selected == {*old_ids[:5], ID_KAFKA, ID_QUERY}
+
+
+def test_resume_edits_show_up_without_a_restart(tmp_path, resume):
+    path = tmp_path / "resume.yaml"
+    path.write_text(Path(FIXTURE).read_text())
+    settings = Settings(
+        _env_file=None, database_path=str(tmp_path / "p.db"), master_resume_file=str(path)
+    )
+    app = ReviewApp(settings, get_storage(settings), resume)
+    path.write_text(Path(FIXTURE).read_text().replace("Test Candidate", "Renamed"))
+    os.utime(path, (1, 1))
+    assert app.resume.name == "Renamed"
+    path.write_text("name: [broken")
+    os.utime(path, (2, 2))
+    assert app.resume.name == "Renamed"  # invalid edit keeps the last good copy

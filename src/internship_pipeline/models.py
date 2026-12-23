@@ -258,6 +258,7 @@ DATA_JOBS_TOTAL = "jobs_total"  # source -> log_and_digest
 DATA_PREPARED = "prepared"  # match_and_slice -> draft_outreach, sync_tracker
 DATA_RESUME = "resume"  # match_and_slice -> draft_outreach (skip a reload)
 DATA_LLM_CALLS_SAVED = "llm_calls_saved"  # match_and_slice -> log_and_digest
+DATA_LLM_FAILURES = "llm_failures"  # match_and_slice -> log_and_digest
 DATA_OUTREACH = "outreach"  # draft_outreach (currently unread downstream; kept for parity)
 DATA_TRACKER_ROWS_REMOVED = "tracker_rows_removed"  # sync_tracker -> log_and_digest
 

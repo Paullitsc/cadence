@@ -252,3 +252,39 @@ def test_sync_with_empty_batch_still_processes_rejections(tmp_path):
     assert outcome.rows_appended == 0
     assert store.get_application("rej1").status == "rejected"
     store.close()
+
+
+def test_row_is_kept_when_the_discard_cannot_be_recorded(tmp_path, monkeypatch):
+    """Deleting it anyway would let the daily reconcile re-append the job."""
+    from internship_pipeline.tracker.auth import TrackerServices
+    from internship_pipeline.tracker.rows import ANSWERS_HEADERS, COL_KEY, COL_STATUS, HEADERS
+    from internship_pipeline.tracker.sync import sync_applications_to_sheet
+
+    store = SQLiteStore(str(tmp_path / "t.db"))
+    store.save_application(Application(
+        dedupe_key="rej1", company_name="Acme", title="Intern", url="https://a/rej",
+        status="reviewed",
+    ))
+
+    def down(app):
+        raise RuntimeError("storage down")
+
+    monkeypatch.setattr(store, "save_application", down)
+    row = [""] * len(HEADERS)
+    row[COL_STATUS], row[COL_KEY] = "rejected", "rej1"
+    fake = FakeSheets({APPLICATIONS_TAB: 7, ANSWERS_TAB: 8}, values_by_tab={
+        APPLICATIONS_TAB: [list(HEADERS), row], ANSWERS_TAB: [list(ANSWERS_HEADERS)],
+    })
+    outcome = sync_applications_to_sheet(
+        TrackerServices(sheets=fake, drive=None), "sheet-id", [], storage=store
+    )
+    assert outcome.rows_removed == 0
+    assert len(fake.values_by_tab[APPLICATIONS_TAB]) == 2
+
+
+def test_get_jobs_returns_only_known_keys(tmp_path):
+    store = SQLiteStore(str(tmp_path / "t.db"))
+    job = Job(company_name="Acme", title="Intern", url="https://a/1")
+    store.upsert_jobs([job])
+    assert store.get_jobs([job.dedupe_key(), "missing"]) == {job.dedupe_key(): job}
+    assert store.get_jobs([]) == {}

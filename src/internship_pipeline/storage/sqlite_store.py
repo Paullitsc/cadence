@@ -263,8 +263,21 @@ class SQLiteStore(Storage):
             row = conn.execute(
                 "SELECT * FROM jobs WHERE dedupe_key=?", (dedupe_key,)
             ).fetchone()
-        if row is None:
-            return None
+        return None if row is None else self._row_to_job(row)
+
+    def get_jobs(self, keys: Iterable[str]) -> dict[str, Job]:
+        found: dict[str, Job] = {}
+        with self._conn() as conn:
+            for chunk in chunked(list(keys), 500):
+                placeholders = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    f"SELECT * FROM jobs WHERE dedupe_key IN ({placeholders})", chunk
+                )
+                found.update({r["dedupe_key"]: self._row_to_job(r) for r in rows})
+        return found
+
+    @staticmethod
+    def _row_to_job(row: sqlite3.Row) -> Job:
         return Job(
             company_name=row["company_name"],
             title=row["title"],

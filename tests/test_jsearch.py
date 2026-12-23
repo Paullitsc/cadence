@@ -44,3 +44,9 @@ def test_jsearch_accepts_legacy_flat_data_shape():
     jobs = parse_jsearch(legacy)
     assert len(jobs) == 1
     assert jobs[0].url == "https://example.com/apply/legacy"
+
+
+def test_jsearch_keeps_the_job_description():
+    row = {"employer_name": "A", "job_title": "Intern", "job_apply_link": "https://a/1",
+           "job_description": "Firmware in C."}
+    assert parse_jsearch({"data": {"jobs": [row]}})[0].description == "Firmware in C."

@@ -19,6 +19,7 @@ import hashlib
 from dataclasses import dataclass
 
 from .embeddings import cosine
+from .models import MasterResume
 
 
 def keyword_overlap(a: list[str], b: list[str]) -> float:
@@ -87,22 +88,34 @@ def cluster_jobs(
 CV_LAYOUT_VERSION = "latex-v1"
 
 
-def cv_cache_key(bullet_ids: list[str], keywords: list[str], *, canadian: bool = False) -> str:
+def profile_fingerprint(resume: MasterResume) -> str:
+    """Hash of everything a CV renders verbatim: header, summary, education, skills,
+    and each entry's name/dates/links. Bullets are covered by their content-derived
+    ids. Without this, an edited skills line never reaches a cached CV.
+    """
+    entries = {"__all__": {"bullets", "featured"}}
+    static = resume.model_dump_json(exclude={"experiences": entries, "projects": entries})
+    return hashlib.sha256(static.encode("utf-8")).hexdigest()[:16]
+
+
+def cv_cache_key(
+    bullet_ids: list[str], keywords: list[str], *, canadian: bool = False, profile: str = ""
+) -> str:
     """Stable cache key for one tailored CV: the tailoring input's identity.
 
     Selected bullet ids and keywords are treated as SETS (sorted, normalized) so
     retrieval-order jitter doesn't defeat the cache. Same bullets + same keywords
     + same ``canadian`` flag ⇒ same key ⇒ the stored CV is reused with no LLM
     call. ``canadian`` is salted in so a US job never reuses a Canadian job's
-    cached CV (different citizenship line) or vice versa. The layout version is
+    cached CV (different citizenship line) or vice versa; ``profile`` is the
+    ``profile_fingerprint`` of the résumé being rendered. The layout version is
     salted in so a design change re-tailors (once per cluster) instead of reusing
     stale-layout artifacts.
     """
     ids = ",".join(sorted({b.strip() for b in bullet_ids if b.strip()}))
     kws = ",".join(sorted({k.strip().lower() for k in keywords if k.strip()}))
     digest = hashlib.sha256(
-        f"layout:{CV_LAYOUT_VERSION}|bullets:{ids}|keywords:{kws}|canadian:{canadian}".encode(
-            "utf-8"
-        )
+        f"layout:{CV_LAYOUT_VERSION}|bullets:{ids}|keywords:{kws}|canadian:{canadian}"
+        f"|profile:{profile}".encode("utf-8")
     )
     return digest.hexdigest()[:24]

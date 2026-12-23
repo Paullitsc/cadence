@@ -32,11 +32,12 @@ from urllib.parse import urlsplit
 
 from ..config import Settings
 from ..logging_config import get_logger
-from ..models import Application
+from ..models import Application, Job
 from ..resume import build_cv_doc, load_master_resume, to_yaml, write_and_render
 from ..resume.latex import find_latex_engine, pdf_page_count
-from ..resume.matching import is_canadian_job
+from ..resume.matching import is_canadian_job, resume_for_job
 from ..resume.models import MasterResume
+from ..resume.tailoring import TailoredBullet
 from ..storage import get_storage
 from ..tracker.auth import TrackerServices, build_tracker_services, tracker_configured
 from ..tracker.drive import upload_pdf
@@ -54,10 +55,32 @@ class ReviewApp:
     def __init__(self, settings: Settings, storage, resume: MasterResume) -> None:
         self.settings = settings
         self.storage = storage
-        self.resume = resume
+        self._resume = resume
+        self._resume_mtime = self._stat_resume()
         self.preview_dir = tempfile.mkdtemp(prefix="cv-review-")
         self._services: Optional[TrackerServices] = None
         self._services_built = False
+
+    # --- master résumé ------------------------------------------------------
+
+    def _stat_resume(self) -> Optional[float]:
+        try:
+            return Path(self.settings.master_resume_file).expanduser().stat().st_mtime
+        except OSError:
+            return None
+
+    @property
+    def resume(self) -> MasterResume:
+        """The master résumé, re-read whenever the file changes so an edit shows up
+        on the next page load. A half-saved/invalid file keeps the last good copy."""
+        mtime = self._stat_resume()
+        if mtime is not None and mtime != self._resume_mtime:
+            self._resume_mtime = mtime
+            try:
+                self._resume = load_master_resume(self.settings.master_resume_file)
+            except Exception as exc:
+                log.warning("master résumé edit not loaded", extra={"error": repr(exc)})
+        return self._resume
 
     # --- side-effecting actions -------------------------------------------
 
@@ -69,10 +92,13 @@ class ReviewApp:
                 self._services = build_tracker_services(self.settings)
         return self._services
 
-    def _is_canadian(self, key: str) -> bool:
-        """Does the job's location call for the Canadian citizenship line?"""
-        job = self.storage.get_job(key)
-        return is_canadian_job(job) if job is not None else False
+    def _cv_doc(self, app: Application, job: Optional[Job], bullets: list[TailoredBullet]) -> dict:
+        """The CV for this selection, header lines matched to the job."""
+        # A job row can be missing (old data); the application still has the title.
+        target = job or Job(company_name=app.company_name, title=app.title, url=app.url)
+        return build_cv_doc(
+            resume_for_job(self.resume, target), bullets, is_canadian=is_canadian_job(target)
+        )
 
     def preview(self, key: str, ids: list[str]) -> dict:
         app = self.storage.get_application(key)
@@ -81,7 +107,7 @@ class ReviewApp:
         bullets = selection_to_bullets(self.resume, app, ids)
         if not bullets:
             return {"error": "select at least one bullet"}
-        doc = build_cv_doc(self.resume, bullets, is_canadian=self._is_canadian(key))
+        doc = self._cv_doc(app, self.storage.get_job(key), bullets)
         _, pdf_path = write_and_render(doc, self.preview_dir, key)
         pages = pdf_page_count(pdf_path) if pdf_path else None
         return {
@@ -99,7 +125,8 @@ class ReviewApp:
         if not bullets:
             return {"error": "select at least one bullet"}
 
-        doc = build_cv_doc(self.resume, bullets, is_canadian=self._is_canadian(key))
+        job = self.storage.get_job(key)
+        doc = self._cv_doc(app, job, bullets)
         yaml_path, pdf_path = write_and_render(doc, self.settings.resume_output_dir, key)
 
         drive_link = None
@@ -135,7 +162,6 @@ class ReviewApp:
         elif services is not None:
             try:
                 locations = {}
-                job = self.storage.get_job(key)
                 if job is not None and job.locations:
                     locations[key] = job.locations
                 cv_links = {
@@ -337,8 +363,10 @@ class ReviewApp:
         for entry in entries:
             items = []
             for b in entry.bullets:
-                checked = "checked" if b.recommended else ""
+                checked = "checked" if b.selected else ""
                 badge = '<span class="rec">AI pick</span>' if b.recommended else ""
+                if b.featured:
+                    badge += '<span class="rec">Featured</span>'
                 items.append(
                     f'<label class="bullet"><input type="checkbox" value="{html.escape(b.id)}" '
                     f"{checked}><span>{html.escape(b.text)}</span>{badge}</label>"
@@ -433,6 +461,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 (stdlib API name)
         path = urlsplit(self.path).path
+        # Any website can fire a "simple" cross-origin POST at localhost; requiring a
+        # JSON content type forces a CORS preflight this server never answers.
+        if self.headers.get_content_type() != "application/json":
+            self._json({"error": "expected application/json"}, status=415)
+            return
         data = self._read_json()
         key = str(data.get("key", ""))
         ids = [str(i) for i in data.get("ids", []) if isinstance(i, (str, int))]
@@ -661,7 +694,7 @@ _REVIEW_TEMPLATE = """<!DOCTYPE html>
 <main>
 {status_note}
 <p>Header, education and skills are included automatically. Pick the experience and
-project bullets to keep — the <b>AI's picks are prechecked</b>. Aim for a full page
+project bullets to keep — the <b>AI's picks and your featured projects are prechecked</b>. Aim for a full page
 (~{full_page_bullets} bullets); the preview shows the real page count.</p>
 <div class="cols">
   <form id="sel" onsubmit="return false">{entries}</form>

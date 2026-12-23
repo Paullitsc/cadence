@@ -51,7 +51,7 @@ class HashingEmbedder(Embedder):
     """Deterministic bag-of-words embedder — no dependencies, no network.
 
     Each token is hashed into one of ``dim`` buckets and accumulated (like the
-    hashing trick). Vectors are non-negative, so cosine similarity lands in [0, 1].
+    hashing trick), with a hash-derived sign so collisions tend to cancel out.
     Used in tests and whenever sentence-transformers is unavailable.
     """
 

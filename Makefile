@@ -1,4 +1,4 @@
-.PHONY: install install-pip test lint fmt run review redraft redraft-preview roster-sync roster-push clean
+.PHONY: install install-pip test lint fmt run review redraft redraft-preview roster-sync roster-push resume-push clean
 
 install:        ## Create venv + install dev deps (uv, recommended)
 	uv sync --extra dev
@@ -43,6 +43,11 @@ roster-push:    ## Upload the local roster to the Actions secret CI reads
 	@gzip -9 -c networking_targets.yaml | base64 \
 	  | gh secret set NETWORKING_TARGETS_YAML --repo Paullitsc/cadence
 	@echo "NETWORKING_TARGETS_YAML updated ($$(gzip -9 -c networking_targets.yaml | base64 | wc -c) bytes encoded, 49152 max)"
+
+resume-push:    ## Upload the local master résumé to the Actions secret CI tailors from
+	@test -s master_resume.yaml || { echo "master_resume.yaml missing/empty"; exit 1; }
+	@gh secret set MASTER_RESUME_YAML --repo Paullitsc/cadence < master_resume.yaml
+	@echo "MASTER_RESUME_YAML updated"
 
 clean:
 	rm -rf .pytest_cache .ruff_cache build dist

@@ -48,14 +48,14 @@ def _collect_applications(
     storage = ctx.get_storage()
     apps = storage.list_applications(status="reviewed")
 
-    locations: dict[str, list[str]] = {}
-    for app in apps:
-        try:
-            job = storage.get_job(app.dedupe_key)
-        except Exception:  # locations are cosmetic; never fail the sync over them
-            job = None
-        if job is not None and job.locations:
-            locations[app.dedupe_key] = job.locations
+    try:
+        jobs = storage.get_jobs(app.dedupe_key for app in apps)
+    except Exception as exc:  # locations are cosmetic; never fail the sync over them
+        log.warning(
+            "could not join job locations", extra={"run_id": ctx.run_id, "error": repr(exc)}
+        )
+        jobs = {}
+    locations = {key: job.locations for key, job in jobs.items() if job.locations}
 
     cv_links: dict[str, str] = {}
     try:

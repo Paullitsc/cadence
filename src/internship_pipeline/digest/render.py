@@ -103,6 +103,11 @@ def render_digest_text(
         f"Networking actions ready (LinkedIn, sent by you): {len(networking_actions or [])}",
         f"Possible replies to review: {len(replies or [])}",
     ]
+    if counts.get("llm_failures", 0):
+        lines.append(
+            f"WARNING: {counts['llm_failures']} CV(s) went out untailored because the LLM "
+            "call failed — check your Anthropic credits/API key."
+        )
     if counts.get("tracker_rows_removed", 0):
         lines.append(
             f"Tracker rows removed (marked rejected/withdrawn): "
